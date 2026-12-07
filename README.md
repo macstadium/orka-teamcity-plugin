@@ -41,6 +41,15 @@ reads its identity from the Orka metadata service (`orka_vm_name`, plus `teamcit
 and `teamcity_starting_instance_id` passed as custom metadata on deploy). The server only
 deploys and deletes the VM.
 
+The server also passes its own root URL (from **Administration | Global Settings**) as
+`teamcity_server_url`. Nothing in this repository reads it: the agent needs `serverUrl` before it
+loads any plugin. It is there so that an image's own startup script can set `serverUrl` from it
+before starting the agent, which lets one image serve several TeamCity servers:
+
+```bash
+curl -s http://169.254.169.254/metadata/teamcity_server_url
+```
+
 Because nothing connects into the VM, this mode also works with FileVault turned on in the
 image. The disk still has to be unlocked after the VM boots — by someone over VNC or by
 something you set up — since a LaunchDaemon only runs once the volume is unlocked and macOS has
@@ -138,7 +147,8 @@ A LaunchDaemon has no GUI session, so iOS Simulator, UI tests and the login keyc
 work under it. Those need auto-login plus a LaunchAgent instead. SSH mode has the same
 limitation — only auto-login fixes it.
 
-The VM's custom metadata carries only the TeamCity image id and the starting instance id. It is
+The VM's custom metadata carries only the TeamCity image id, profile id, starting instance id and
+server URL. It is
 readable by anyone who can read the VM in that namespace and by anything running inside the VM,
 so do not extend it with secrets.
 
