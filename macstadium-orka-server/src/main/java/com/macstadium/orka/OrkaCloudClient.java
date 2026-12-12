@@ -289,6 +289,13 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             customMetadata.put(CommonConstants.STARTING_INSTANCE_ID_METADATA_KEY, startingInstanceId);
         }
 
+        // Lets one image serve several TeamCity servers: the image's own startup script can read
+        // this and set serverUrl before it starts the agent.
+        String serverAddress = data == null ? null : data.getServerAddress();
+        if (StringUtil.isNotEmpty(serverAddress)) {
+            customMetadata.put(CommonConstants.SERVER_URL_METADATA_KEY, serverAddress);
+        }
+
         return customMetadata;
     }
 

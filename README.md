@@ -41,6 +41,48 @@ reads its identity from the Orka metadata service (`orka_vm_name`, plus `teamcit
 and `teamcity_starting_instance_id` passed as custom metadata on deploy). The server only
 deploys and deletes the VM.
 
+The server also passes the TeamCity server URL as `teamcity_server_url`. This is the URL TeamCity
+hands to the agents of that cloud profile: the profile's **Server URL** field when it is filled
+in, and otherwise the server's root URL from **Administration | Global Settings**. Nothing in
+this repository reads it: the agent needs `serverUrl` before it loads any plugin. It is there so
+that an image's own startup script can set `serverUrl` from it before starting the agent, which
+lets one image serve several TeamCity servers.
+
+Only use it if your agents can reach the server at this address. It is the address TeamCity is
+configured with, which is not always one a VM can use: a server set up with its public URL may
+only be reachable from the VMs through an internal one. In that case set the profile's
+**Server URL** field to the address the VMs should use, or leave `serverUrl` as the image has it.
+
+The key alone does not change anything. `serverUrl` still has to be in
+`conf/buildAgent.properties` before the agent starts, so the image needs a script that reads the
+key, writes the file and only then starts the agent. The key is absent in SSH mode and with older
+versions of the plugin, so the script must keep the URL baked into the image when it finds
+nothing:
+
+```bash
+AGENT_HOME=/Users/<user>/BuildAgent
+METADATA=http://169.254.169.254/metadata
+
+# The service answers an error for every key until the VM's metadata has arrived, so wait for a
+# key every VM has before deciding that teamcity_server_url is absent.
+for _ in $(seq 1 60); do
+  curl -sf "$METADATA/orka_vm_name" >/dev/null && break
+  sleep 1
+done
+
+# The answer is JSON, with the URL in "value". Anything else leaves SERVER_URL empty.
+SERVER_URL=$(curl -sf "$METADATA/teamcity_server_url" | plutil -extract value raw -o - - 2>/dev/null) \
+  || SERVER_URL=""
+
+case "$SERVER_URL" in
+  http://*|https://*)
+    sed -i '' "s|^serverUrl=.*|serverUrl=${SERVER_URL}|" "$AGENT_HOME/conf/buildAgent.properties"
+    ;;
+esac
+
+"$AGENT_HOME/bin/agent.sh" start
+```
+
 Because nothing connects into the VM, this mode also works with FileVault turned on in the
 image. The disk still has to be unlocked after the VM boots — by someone over VNC or by
 something you set up — since a LaunchDaemon only runs once the volume is unlocked and macOS has
@@ -138,7 +180,8 @@ A LaunchDaemon has no GUI session, so iOS Simulator, UI tests and the login keyc
 work under it. Those need auto-login plus a LaunchAgent instead. SSH mode has the same
 limitation — only auto-login fixes it.
 
-The VM's custom metadata carries only the TeamCity image id and the starting instance id. It is
+The VM's custom metadata carries only the TeamCity image id, profile id, starting instance id and
+server URL. It is
 readable by anyone who can read the VM in that namespace and by anything running inside the VM,
 so do not extend it with secrets.
 

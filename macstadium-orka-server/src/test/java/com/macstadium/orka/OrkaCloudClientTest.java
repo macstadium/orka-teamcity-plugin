@@ -342,6 +342,7 @@ public class OrkaCloudClientTest {
         CloudInstanceUserData data = mock(CloudInstanceUserData.class);
         when(data.getCustomAgentConfigurationParameters()).thenReturn(
                 Collections.singletonMap(CommonConstants.STARTING_INSTANCE_ID_CONFIG_PARAM, "startingId"));
+        when(data.getServerAddress()).thenReturn("https://teamcity.example.com");
 
         client.startNewInstance(this.getImage(client), data);
 
@@ -353,6 +354,9 @@ public class OrkaCloudClientTest {
         // it the server waits out the whole timeout and kills the instance, with nothing in the log
         // to say the id never travelled.
         assertEquals("startingId", metadata.getValue().get(CommonConstants.STARTING_INSTANCE_ID_METADATA_KEY));
+        // What lets one image serve several servers: the image's startup script reads it.
+        assertEquals("https://teamcity.example.com",
+                metadata.getValue().get(CommonConstants.SERVER_URL_METADATA_KEY));
     }
 
     public void when_start_new_instance_with_daemon_and_no_user_data_should_omit_starting_instance_id()
@@ -369,6 +373,8 @@ public class OrkaCloudClientTest {
         verify(orkaClient).deployVM(any(), any(), metadata.capture());
         // Absent, not the string "null": the agent treats any non-empty value as a real id.
         assertFalse(metadata.getValue().containsKey(CommonConstants.STARTING_INSTANCE_ID_METADATA_KEY));
+        // Absent, not the string "null": a startup script would write it out as the server URL.
+        assertFalse(metadata.getValue().containsKey(CommonConstants.SERVER_URL_METADATA_KEY));
     }
 
     public void when_setup_mode_is_unset_should_behave_exactly_like_ssh() throws IOException {

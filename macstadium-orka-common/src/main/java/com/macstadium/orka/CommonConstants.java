@@ -11,4 +11,7 @@ public class CommonConstants {
     public static final String IMAGE_ID_METADATA_KEY = "teamcity_image_id";
     public static final String STARTING_INSTANCE_ID_METADATA_KEY = "teamcity_starting_instance_id";
     public static final String PROFILE_ID_METADATA_KEY = "teamcity_profile_id";
+    // Not read by the agent plugin: the agent needs serverUrl before any plugin code runs, so it
+    // is for whatever starts the agent in the image to read and write into buildAgent.properties.
+    public static final String SERVER_URL_METADATA_KEY = "teamcity_server_url";
 }
