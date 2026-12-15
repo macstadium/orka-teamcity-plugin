@@ -40,6 +40,7 @@ public class Controller extends BaseFormXmlController {
         LOG.debug("htmlPath: " + this.htmlPath);
 
         handlers.put("vms", new VmHandler());
+        handlers.put("emulatorConfigs", new EmulatorConfigHandler());
         handlers.put("agentPools", new AgentPoolHandler(poolManager));
     }
 

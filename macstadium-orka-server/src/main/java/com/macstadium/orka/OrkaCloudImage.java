@@ -31,6 +31,8 @@ public class OrkaCloudImage implements CloudImage {
     private final int instanceLimit;
     @Nullable
     private final String profileId;
+    @Nullable
+    private volatile CloudErrorInfo errorInfo;
     @NotNull
     private final Map<String, OrkaCloudInstance> instances = new ConcurrentHashMap<String, OrkaCloudInstance>();
 
@@ -100,7 +102,11 @@ public class OrkaCloudImage implements CloudImage {
 
     @Nullable
     public CloudErrorInfo getErrorInfo() {
-        return null;
+        return this.errorInfo;
+    }
+
+    public void setErrorInfo(@Nullable final CloudErrorInfo errorInfo) {
+        this.errorInfo = errorInfo;
     }
 
     public synchronized boolean canStartNewInstance() {

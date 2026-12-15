@@ -24,7 +24,7 @@ public class OrkaCloudClientFactoryTest {
         params.put(OrkaConstants.IMAGE_ID_PARAM_NAME, "imageId");
 
         OrkaCloudClientFactory factory = new OrkaCloudClientFactory(mock(CloudRegistrar.class),
-                mock(PluginDescriptor.class), mock(ExecutorServices.class));
+                mock(PluginDescriptor.class), mock(ExecutorServices.class), new EmulatorRegistry());
 
         AgentDescription agentDescription = mock(AgentDescription.class);
         when(agentDescription.getConfigurationParameters()).thenReturn(params);
@@ -33,7 +33,7 @@ public class OrkaCloudClientFactoryTest {
 
     public void when_can_be_agent_of_type_with_missing_image_id_should_return_false() throws IOException {
         OrkaCloudClientFactory factory = new OrkaCloudClientFactory(mock(CloudRegistrar.class),
-                mock(PluginDescriptor.class), mock(ExecutorServices.class));
+                mock(PluginDescriptor.class), mock(ExecutorServices.class), new EmulatorRegistry());
         Map<String, String> params = new HashMap<String, String>();
         params.put(OrkaConstants.INSTANCE_ID_PARAM_NAME, "instanceId");
 
@@ -44,7 +44,7 @@ public class OrkaCloudClientFactoryTest {
 
     public void when_can_be_agent_of_type_with_missing_instance_id_should_return_false() throws IOException {
         OrkaCloudClientFactory factory = new OrkaCloudClientFactory(mock(CloudRegistrar.class),
-                mock(PluginDescriptor.class), mock(ExecutorServices.class));
+                mock(PluginDescriptor.class), mock(ExecutorServices.class), new EmulatorRegistry());
         Map<String, String> params = new HashMap<String, String>();
         params.put(OrkaConstants.IMAGE_ID_PARAM_NAME, "imageId");
 
@@ -55,7 +55,7 @@ public class OrkaCloudClientFactoryTest {
 
     public void when_can_be_agent_of_type_with_missing_values_should_return_false() throws IOException {
         OrkaCloudClientFactory factory = new OrkaCloudClientFactory(mock(CloudRegistrar.class),
-                mock(PluginDescriptor.class), mock(ExecutorServices.class));
+                mock(PluginDescriptor.class), mock(ExecutorServices.class), new EmulatorRegistry());
         Map<String, String> params = new HashMap<String, String>();
 
         AgentDescription agentDescription = mock(AgentDescription.class);

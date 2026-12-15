@@ -75,11 +75,48 @@ function OrkaImagesViewModel(BS, $F, ko, $, config) {
     }
   });
 
+  self.loadingEmulatorConfigs = ko.observable(false);
+  self.emulatorConfigs = ko.observable();
+  self.availableEmulatorConfigs = ko.observableArray([]);
+  self.emulatorConfigsError = ko.observable();
+
+  // Entries the cluster does not list are reported but not removed, so saving the profile while the cluster is
+  // unreachable or the config is not created yet does not lose them.
+  self.emulatorConfigsWarning = ko.computed(function () {
+    var entries = (self.emulatorConfigs() || "")
+      .split(",")
+      .map(function (entry) {
+        return entry.trim();
+      })
+      .filter(function (entry) {
+        return entry;
+      });
+    if (!entries.length) {
+      return "";
+    }
+    if (self.emulatorConfigsError()) {
+      return self.emulatorConfigsError();
+    }
+    if (self.loadingEmulatorConfigs()) {
+      return "";
+    }
+
+    var available = self.availableEmulatorConfigs();
+    var unknown = entries.filter(function (entry, index) {
+      return available.indexOf(entry) < 0 && entries.indexOf(entry) === index;
+    });
+    return unknown.length
+      ? "Not found on this cluster: " + unknown.join(", ")
+      : "";
+  });
+
   self.loadInfo = function () {
     self.loadingVms(true);
 
     var credentials = getCredentials();
     if (credentials) {
+      loadEmulatorConfigs(credentials);
+
       var url = config.baseUrl + "?resource=vms";
       $.post(url, credentials)
         .then(function (response) {
@@ -93,6 +130,26 @@ function OrkaImagesViewModel(BS, $F, ko, $, config) {
         });
     }
   };
+
+  function loadEmulatorConfigs(credentials) {
+    self.loadingEmulatorConfigs(true);
+    $.post(config.baseUrl + "?resource=emulatorConfigs", credentials)
+      .then(function (response) {
+        var $configs = $(response).find("emulatorConfigs:eq(0)");
+        self.emulatorConfigsError($configs.attr("error") || "");
+        self.availableEmulatorConfigs(
+          $configs
+            .find("emulatorConfig")
+            .map(function () {
+              return $(this).text();
+            })
+            .get()
+        );
+      })
+      .always(function () {
+        self.loadingEmulatorConfigs(false);
+      });
+  }
 
   function getCredentials() {
     if (!self.orkaEndpoint() || !self.tokenEncrypted()) {

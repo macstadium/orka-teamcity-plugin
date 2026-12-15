@@ -25,9 +25,12 @@ public class OrkaCloudClientFactory implements CloudClientFactory {
     @NotNull
     private final String jspPath;
     private final ExecutorServices executorServices;
+    private final EmulatorRegistry emulatorRegistry;
 
     public OrkaCloudClientFactory(@NotNull final CloudRegistrar cloudRegistrar,
-            @NotNull final PluginDescriptor pluginDescriptor, @NotNull final ExecutorServices executorServices) {
+            @NotNull final PluginDescriptor pluginDescriptor, @NotNull final ExecutorServices executorServices,
+            @NotNull final EmulatorRegistry emulatorRegistry) {
+        this.emulatorRegistry = emulatorRegistry;
         this.jspPath = pluginDescriptor.getPluginResourcesPath("settings.html");
         this.executorServices = executorServices;
         cloudRegistrar.registerCloudFactory(this);
@@ -58,9 +61,24 @@ public class OrkaCloudClientFactory implements CloudClientFactory {
         return new PropertiesProcessor() {
             @NotNull
             public Collection<InvalidProperty> process(@NotNull final Map<String, String> properties) {
-                return Collections.emptyList();
+                return validateEmulatorDeployTimeout(properties.get(OrkaConstants.EMULATOR_DEPLOY_TIMEOUT));
             }
         };
+    }
+
+    static Collection<InvalidProperty> validateEmulatorDeployTimeout(@Nullable String timeout) {
+        if (timeout == null || timeout.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            if (Integer.parseInt(timeout.trim()) > 0) {
+                return Collections.emptyList();
+            }
+        } catch (NumberFormatException notANumber) {
+            // Reported below.
+        }
+        return Collections.singletonList(new InvalidProperty(OrkaConstants.EMULATOR_DEPLOY_TIMEOUT,
+                "The emulator deploy timeout must be a whole number of minutes greater than zero"));
     }
 
     public boolean canBeAgentOfType(@NotNull final AgentDescription agentDescription) {
@@ -75,6 +93,6 @@ public class OrkaCloudClientFactory implements CloudClientFactory {
     @NotNull
     public OrkaCloudClient createNewClient(@NotNull final CloudState state,
             @NotNull final CloudClientParameters params) {
-        return new OrkaCloudClient(params, executorServices);
+        return new OrkaCloudClient(params, executorServices, this.emulatorRegistry);
     }
 }

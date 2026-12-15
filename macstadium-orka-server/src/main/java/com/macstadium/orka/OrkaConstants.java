@@ -39,6 +39,11 @@ public class OrkaConstants {
     @NotNull
     public static final String SETUP_MODE_DAEMON = "daemon";
     @NotNull
+    public static final String EMULATOR_CONFIGS = "cloud.orka.emulator.configs";
+    @NotNull
+    public static final String EMULATOR_DEPLOY_TIMEOUT = "cloud.orka.emulator.deploy.timeout";
+    public static final int DEFAULT_EMULATOR_DEPLOY_TIMEOUT = 10;
+    @NotNull
     public static final int UNLIMITED_INSTANCES = -1;
 
     public String getOrkaEndpoint() {
@@ -83,6 +88,14 @@ public class OrkaConstants {
 
     public String getSetupModeDaemon() {
         return SETUP_MODE_DAEMON;
+    }
+
+    public String getEmulatorConfigs() {
+        return EMULATOR_CONFIGS;
+    }
+
+    public String getEmulatorDeployTimeout() {
+        return EMULATOR_DEPLOY_TIMEOUT;
     }
 
     public String getNamespace() {

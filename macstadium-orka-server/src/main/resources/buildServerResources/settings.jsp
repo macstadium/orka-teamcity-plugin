@@ -114,6 +114,39 @@
             </td>
         </tr>
     </table>
+    <h2 class="noBorder section-header">Android Emulators</h2>
+    <table class="runnerFormTable">
+        <tr>
+            <th><label for="${constants.emulatorConfigs}">Emulator configs:</label></th>
+            <td>
+                <input type="text" name="prop:${constants.emulatorConfigs}" id="${constants.emulatorConfigs}" class="longField" value="<c:out value="${propertiesBean.properties[constants.emulatorConfigs]}"/>" data-bind="initValue: emulatorConfigs, textInput: emulatorConfigs"/>
+                <span data-bind="css: {invisible: !loadingEmulatorConfigs()}">
+                    <i class="icon-refresh icon-spin"></i>
+                </span>
+                <span class="error option-error" data-bind="text: emulatorConfigsWarning"></span>
+                <span class="smallNote">
+                    Comma-separated Android emulator configs. Each agent gets one emulator per entry, in this order,
+                    paired with its VM. Builds reach them through the <code>ORKA_EMULATOR_*</code> environment
+                    variables. Leave blank for no emulators. Requires Orka 4.0.0 or later.
+                </span>
+                <span class="smallNote" data-bind="visible: availableEmulatorConfigs().length > 0">
+                    Configs on this cluster: <span data-bind="text: availableEmulatorConfigs().join(', ')"></span>
+                </span>
+            </td>
+        </tr>
+
+        <tr>
+            <th><label for="${constants.emulatorDeployTimeout}">Emulator deploy timeout:</label></th>
+            <td>
+                <props:textProperty name="${constants.emulatorDeployTimeout}" className="settings"/>
+                <span class="error" id="error_${constants.emulatorDeployTimeout}"></span>
+                <span class="smallNote">
+                    Minutes allowed for all of an agent's emulators to deploy. Defaults to 10. The first deploy of
+                    a system image on a node downloads it, which can take several minutes.
+                </span>
+            </td>
+        </tr>
+    </table>
     <h2 class="noBorder section-header">Advanced Settings</h2>
     <table class="runnerFormTable">
         <tr class="advancedSetting">

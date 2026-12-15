@@ -29,7 +29,21 @@ public class Utils {
 
     public static CloudClientParameters getCloudClientParametersMock(String imageId, String nodeMappings,
             String setupMode, String profileId) {
-        final Map<String, String> params = new HashMap<String, String>();
+        return getCloudClientParametersMock(imageId, nodeMappings, setupMode, profileId,
+                new HashMap<String, String>());
+    }
+
+    public static CloudClientParameters getEmulatorParametersMock(String imageId, String setupMode,
+            String emulatorConfigs, String emulatorDeployTimeout) {
+        Map<String, String> extra = new HashMap<String, String>();
+        extra.put(OrkaConstants.EMULATOR_CONFIGS, emulatorConfigs);
+        extra.put(OrkaConstants.EMULATOR_DEPLOY_TIMEOUT, emulatorDeployTimeout);
+        return getCloudClientParametersMock(imageId, null, setupMode, null, extra);
+    }
+
+    public static CloudClientParameters getCloudClientParametersMock(String imageId, String nodeMappings,
+            String setupMode, String profileId, Map<String, String> extra) {
+        final Map<String, String> params = new HashMap<String, String>(extra);
         params.put(OrkaConstants.SETUP_MODE, setupMode);
         params.put(OrkaConstants.AGENT_DIRECTORY, "dir");
         params.put(OrkaConstants.ORKA_ENDPOINT, "endpoint");

@@ -4,6 +4,8 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.text.StringUtil;
 import com.macstadium.orka.client.DeletionResponse;
 import com.macstadium.orka.client.DeploymentResponse;
+import com.macstadium.orka.client.EmulatorListResponse;
+import com.macstadium.orka.client.EmulatorResponse;
 import com.macstadium.orka.client.OrkaClient;
 import com.macstadium.orka.client.VMResponse;
 
@@ -15,10 +17,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import jetbrains.buildServer.Used;
@@ -55,8 +59,20 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     private final SSHUtil sshUtil;
     private final String setupMode;
     private Map<String, String> nodeMappings;
+    private final List<String> emulatorConfigs;
+    private final int emulatorDeployTimeout;
+    private final EmulatorRegistry emulatorRegistry;
+    private final EmulatorBackoff emulatorBackoff;
+    private final LongSupplier clock;
 
-    public OrkaCloudClient(@NotNull final CloudClientParameters params, ExecutorServices executorServices) {
+    public OrkaCloudClient(@NotNull final CloudClientParameters params, ExecutorServices executorServices,
+            @NotNull final EmulatorRegistry emulatorRegistry) {
+        this.clock = System::currentTimeMillis;
+        this.emulatorConfigs = parseEmulatorConfigs(params.getParameter(OrkaConstants.EMULATOR_CONFIGS));
+        this.emulatorDeployTimeout = parseEmulatorDeployTimeout(
+                params.getParameter(OrkaConstants.EMULATOR_DEPLOY_TIMEOUT));
+        this.emulatorRegistry = emulatorRegistry;
+        this.emulatorBackoff = new EmulatorBackoff(this.clock);
         this.initializeOrkaClient(params);
         this.agentDirectory = params.getParameter(OrkaConstants.AGENT_DIRECTORY);
         this.setupMode = params.getParameter(OrkaConstants.SETUP_MODE);
@@ -72,6 +88,20 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     @Used("Tests")
     public OrkaCloudClient(CloudClientParameters params, OrkaClient client,
             ScheduledExecutorService scheduledExecutorService, RemoteAgent remoteAgent, SSHUtil sshUtil) {
+        this(params, client, scheduledExecutorService, remoteAgent, sshUtil, new EmulatorRegistry(),
+                System::currentTimeMillis);
+    }
+
+    @Used("Tests")
+    public OrkaCloudClient(CloudClientParameters params, OrkaClient client,
+            ScheduledExecutorService scheduledExecutorService, RemoteAgent remoteAgent, SSHUtil sshUtil,
+            EmulatorRegistry emulatorRegistry, LongSupplier clock) {
+        this.clock = clock;
+        this.emulatorConfigs = parseEmulatorConfigs(params.getParameter(OrkaConstants.EMULATOR_CONFIGS));
+        this.emulatorDeployTimeout = parseEmulatorDeployTimeout(
+                params.getParameter(OrkaConstants.EMULATOR_DEPLOY_TIMEOUT));
+        this.emulatorRegistry = emulatorRegistry;
+        this.emulatorBackoff = new EmulatorBackoff(clock);
         this.agentDirectory = params.getParameter(OrkaConstants.AGENT_DIRECTORY);
         this.setupMode = params.getParameter(OrkaConstants.SETUP_MODE);
         this.images.add(this.createImage(params));
@@ -80,6 +110,29 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
         this.remoteAgent = remoteAgent;
         this.sshUtil = sshUtil;
         this.nodeMappings = this.getNodeMappings(params.getParameter(OrkaConstants.NODE_MAPPINGS));
+    }
+
+    // Entries are comma-separated emulator config names. Order is kept, because it decides each emulator's index,
+    // and so are repeats, which ask for two emulators of one config.
+    static List<String> parseEmulatorConfigs(@Nullable String configs) {
+        List<String> result = new ArrayList<String>();
+        if (configs != null) {
+            for (String config : configs.split(",")) {
+                if (!config.trim().isEmpty()) {
+                    result.add(config.trim());
+                }
+            }
+        }
+        return result;
+    }
+
+    static int parseEmulatorDeployTimeout(@Nullable String timeout) {
+        try {
+            int minutes = StringUtil.isEmptyOrSpaces(timeout) ? 0 : Integer.parseInt(timeout.trim());
+            return minutes > 0 ? minutes : OrkaConstants.DEFAULT_EMULATOR_DEPLOY_TIMEOUT;
+        } catch (NumberFormatException notANumber) {
+            return OrkaConstants.DEFAULT_EMULATOR_DEPLOY_TIMEOUT;
+        }
     }
 
     private Map<String, String> getNodeMappings(String mappingsData) {
@@ -178,6 +231,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                 cloudInstance.setStatus(InstanceStatus.RUNNING);
                 cloudInstance.setHost(this.getRealHost(vmResponse.getIP()));
                 cloudInstance.setPort(vmResponse.getSSH());
+                this.recoverEmulators(image, instanceId);
                 return cloudInstance;
             }
 
@@ -199,7 +253,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     }
 
     public boolean canStartNewInstance(@NotNull final CloudImage image) {
-        return ((OrkaCloudImage) image).canStartNewInstance();
+        return !this.emulatorBackoff.isBackingOff() && ((OrkaCloudImage) image).canStartNewInstance();
     }
 
     @Nullable
@@ -221,6 +275,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     }
 
     private void setUpVM(OrkaCloudImage image, OrkaCloudInstance instance, @NotNull final CloudInstanceUserData data) {
+        long startedAt = this.clock.getAsLong();
         try {
             LOG.debug(
                     String.format("setUpVM deploying vm: %s, in namespace: %s", image.getName(), image.getNamespace()));
@@ -243,6 +298,12 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             instance.setHost(host);
             instance.setPort(sshPort);
 
+            // Emulators come before the agent, so a cold system image pull is spent while the build is still
+            // queued. A daemon-mode agent starts by itself, so the registry holds builds off it until this is done.
+            if (!this.emulatorConfigs.isEmpty() && !this.setUpEmulators(image, instance, startedAt)) {
+                return;
+            }
+
             if (this.startsAgentOverSsh()) {
                 LOG.debug("setUpVM waiting for SSH to be enabled");
                 this.waitForVM(host, sshPort);
@@ -255,6 +316,136 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             instance.setStatus(InstanceStatus.ERROR);
             instance.setErrorInfo(new CloudErrorInfo(e.getMessage(), e.toString(), e));
             this.terminateNonInitilizedInstance(instance);
+        }
+    }
+
+    // Returns false when an emulator could not be deployed. The VM is deleted then, which also removes any emulator
+    // already paired with it, because the VM owns them.
+    private boolean setUpEmulators(OrkaCloudImage image, OrkaCloudInstance instance, long startedAt) {
+        String vmName = instance.getInstanceId();
+        this.emulatorRegistry.markPending(vmName);
+        try {
+            List<OrkaEmulator> emulators = this.deployEmulators(vmName, image.getNamespace());
+            this.emulatorRegistry.markReady(vmName, emulators);
+            this.emulatorBackoff.recordSuccess();
+            image.setErrorInfo(null);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            LOG.warn(String.format("Android emulators for VM %s failed to deploy: %s", vmName, e.getMessage()));
+            this.emulatorBackoff.recordFailure(startedAt, e.getMessage());
+            this.emulatorRegistry.remove(vmName);
+
+            CloudErrorInfo error = new CloudErrorInfo("Android emulators failed to deploy", e.getMessage());
+            image.setErrorInfo(error);
+            instance.setStatus(InstanceStatus.ERROR);
+            instance.setErrorInfo(error);
+            this.deleteVMAfterEmulatorFailure(image, instance);
+            return false;
+        }
+    }
+
+    private void deleteVMAfterEmulatorFailure(OrkaCloudImage image, OrkaCloudInstance instance) {
+        try {
+            DeletionResponse response = this.deleteVM(instance.getInstanceId(), instance.getNamespace());
+            if (response.isSuccessful()) {
+                image.terminateInstance(instance.getInstanceId());
+                return;
+            }
+            LOG.warn(String.format("Deleting VM %s failed: %s", instance.getInstanceId(), response.getMessage()));
+        } catch (IOException e) {
+            LOG.warn(String.format("Deleting VM %s failed", instance.getInstanceId()), e);
+        }
+        // The failed instances task retries the delete.
+        instance.setMarkedForTermination(true);
+    }
+
+    // Deploys the profile's emulators one at a time, paired with the VM, within one timeout for all of them.
+    private List<OrkaEmulator> deployEmulators(String vmName, String namespace) throws IOException {
+        // The last name is the longest, so checking it first fails before any emulator is deployed.
+        String lastName = EmulatorEnvironment.getEmulatorName(vmName, this.emulatorConfigs.size());
+        if (lastName.length() > EmulatorEnvironment.MAX_NAME_LENGTH) {
+            throw new IOException(String.format("Emulator name %s is longer than %d characters", lastName,
+                    EmulatorEnvironment.MAX_NAME_LENGTH));
+        }
+
+        List<OrkaEmulator> deployed = new ArrayList<OrkaEmulator>();
+        long deadline = this.clock.getAsLong() + TimeUnit.MINUTES.toMillis(this.emulatorDeployTimeout);
+        for (int i = 0; i < this.emulatorConfigs.size(); i++) {
+            String config = this.emulatorConfigs.get(i);
+            String name = EmulatorEnvironment.getEmulatorName(vmName, i + 1);
+
+            long remainingMillis = deadline - this.clock.getAsLong();
+            if (remainingMillis <= 0) {
+                throw new IOException(String.format(
+                        "The %d minute emulator deploy timeout ran out before emulator %s with config %s could be "
+                                + "deployed",
+                        this.emulatorDeployTimeout, name, config));
+            }
+            // The API takes whole minutes, so a deploy gets the minutes left rounded up. Rounding down would turn
+            // a last half minute into zero, which the API reads as its own default.
+            int remainingMinutes = (int) ((remainingMillis + TimeUnit.MINUTES.toMillis(1) - 1)
+                    / TimeUnit.MINUTES.toMillis(1));
+
+            LOG.debug(String.format("Deploying emulator %s with config %s for VM %s with %d minutes left", name,
+                    config, vmName, remainingMinutes));
+            EmulatorResponse response = this.orkaClient.deployEmulator(namespace, vmName, config, name,
+                    remainingMinutes);
+            if (!response.isSuccessful()) {
+                throw new IOException(String.format("Deploying emulator %s with config %s failed: %s", name, config,
+                        getErrorMessage(response)));
+            }
+            if (!response.hasRelay()) {
+                throw new IOException(String.format("Emulator %s is running but has no ADB relay address", name));
+            }
+
+            // The relay address is only routable from the VM, so it is not passed through the node mappings.
+            deployed.add(new OrkaEmulator(name, config, response.getRelayIP(), response.getRelayPort()));
+        }
+        return deployed;
+    }
+
+    private static String getErrorMessage(EmulatorResponse response) {
+        if (StringUtil.isNotEmpty(response.getMessage())) {
+            return response.getMessage();
+        }
+        return response.getHttpResponse() == null ? "no response"
+                : String.format("HTTP %d %s", response.getHttpResponse().getCode(),
+                        StringUtil.notNullize(response.getHttpResponse().getBody()));
+    }
+
+    // The registry is in memory, so after a server restart an agent that is still connected has emulators the
+    // server no longer knows about. They are read back from the cluster and matched to the VM by their names. The
+    // list does not say which config an emulator came from, so that is taken from the profile by index.
+    private void recoverEmulators(OrkaCloudImage image, String vmName) {
+        if (this.emulatorConfigs.isEmpty() || this.emulatorRegistry.isKnown(vmName)) {
+            return;
+        }
+
+        try {
+            EmulatorListResponse response = this.orkaClient.getEmulators(image.getNamespace());
+            if (!response.isSuccessful()) {
+                LOG.warn(String.format("Listing emulators to recover those of VM %s failed: %s", vmName,
+                        response.getMessage()));
+                return;
+            }
+
+            Map<Integer, OrkaEmulator> byIndex = new TreeMap<Integer, OrkaEmulator>();
+            for (EmulatorResponse emulator : response.getEmulators()) {
+                int index = EmulatorEnvironment.getEmulatorIndex(vmName, emulator.getName());
+                boolean paired = emulator.getVMName() == null || vmName.equals(emulator.getVMName());
+                if (index > 0 && paired && emulator.hasRelay()) {
+                    String config = index <= this.emulatorConfigs.size() ? this.emulatorConfigs.get(index - 1) : "";
+                    byIndex.put(index, new OrkaEmulator(emulator.getName(), config, emulator.getRelayIP(),
+                            emulator.getRelayPort()));
+                }
+            }
+
+            if (!byIndex.isEmpty()) {
+                LOG.info(String.format("Recovered %d emulators for VM %s", byIndex.size(), vmName));
+                this.emulatorRegistry.markReady(vmName, new ArrayList<OrkaEmulator>(byIndex.values()));
+            }
+        } catch (IOException | RuntimeException e) {
+            LOG.warn(String.format("Listing emulators to recover those of VM %s failed", vmName), e);
         }
     }
 
@@ -319,6 +510,8 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
 
     public void terminateInstance(@NotNull final CloudInstance instance) {
         OrkaCloudInstance orkaInstance = (OrkaCloudInstance) instance;
+        // Deleting the VM removes its emulators, so their addresses stop being handed to builds from here on.
+        this.emulatorRegistry.remove(instance.getInstanceId());
         this.scheduledExecutorService.submit(() -> {
             try {
                 LOG.debug(String.format("terminateInstance id: %s", instance.getInstanceId()));

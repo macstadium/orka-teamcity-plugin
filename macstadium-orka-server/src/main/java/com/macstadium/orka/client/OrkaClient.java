@@ -31,6 +31,9 @@ public class OrkaClient {
     private static final String VM_PATH = "vms";
     private static final String NODE_PATH = "nodes";
     private static final String IMAGE_PATH = RESOURCE_PATH + "/orka-default/images";
+    private static final String EMULATOR_PATH = "emulators/android";
+    private static final String EMULATOR_CONFIG_PATH = RESOURCE_PATH + "/orka-default/emulatorconfigs/android";
+    public static final String EMULATORS_UNSUPPORTED = "Android emulators require Orka 4.0.0 or later";
 
     private String endpoint;
     private String token;
@@ -104,6 +107,45 @@ public class OrkaClient {
         response.setHttpResponse(httpResponse);
 
         return response;
+    }
+
+    public EmulatorConfigResponse getEmulatorConfigs() throws IOException {
+        HttpResponse httpResponse = this.get(String.format("%s/%s", this.endpoint, EMULATOR_CONFIG_PATH));
+
+        EmulatorConfigResponse response = isUnsupportedRoute(httpResponse)
+                ? new EmulatorConfigResponse(null, EMULATORS_UNSUPPORTED)
+                : JsonHelper.fromJson(httpResponse.getBody(), EmulatorConfigResponse.class);
+        response.setHttpResponse(httpResponse);
+        return response;
+    }
+
+    public EmulatorResponse deployEmulator(String namespace, String vmName, String config, String name,
+            Integer timeoutMinutes) throws IOException {
+        String requestJson = new Gson().toJson(new EmulatorDeploymentRequest(vmName, config, name, timeoutMinutes));
+
+        HttpResponse httpResponse = this.post(
+                String.format("%s/%s/%s/%s", this.endpoint, RESOURCE_PATH, namespace, EMULATOR_PATH), requestJson);
+        EmulatorResponse response = isUnsupportedRoute(httpResponse)
+                ? new EmulatorResponse(null, null, null, null, 0, EMULATORS_UNSUPPORTED)
+                : JsonHelper.fromJson(httpResponse.getBody(), EmulatorResponse.class);
+        response.setHttpResponse(httpResponse);
+        return response;
+    }
+
+    public EmulatorListResponse getEmulators(String namespace) throws IOException {
+        HttpResponse httpResponse = this
+                .get(String.format("%s/%s/%s/%s", this.endpoint, RESOURCE_PATH, namespace, EMULATOR_PATH));
+        EmulatorListResponse response = isUnsupportedRoute(httpResponse)
+                ? new EmulatorListResponse(null, EMULATORS_UNSUPPORTED)
+                : JsonHelper.fromJson(httpResponse.getBody(), EmulatorListResponse.class);
+        response.setHttpResponse(httpResponse);
+        return response;
+    }
+
+    // Clusters without the emulator routes answer with the router's plain text 404 rather than a JSON status.
+    private static boolean isUnsupportedRoute(HttpResponse httpResponse) {
+        String body = httpResponse.getBody();
+        return httpResponse.getCode() == 404 && (body == null || !body.trim().startsWith("{"));
     }
 
     @VisibleForTesting
