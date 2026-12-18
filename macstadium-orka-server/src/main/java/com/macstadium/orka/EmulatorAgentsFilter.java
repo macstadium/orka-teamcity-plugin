@@ -13,11 +13,16 @@ import jetbrains.buildServer.serverSide.buildDistribution.StartingBuildAgentsFil
 import org.jetbrains.annotations.NotNull;
 
 /**
- * Keeps builds off an agent whose emulators are still deploying. This only matters in daemon mode, where the agent
- * registers by itself; over SSH the server starts the agent after the emulators are up.
+ * Keeps builds off an agent that does not have all of its emulators. This matters in daemon mode, where the agent
+ * registers by itself, and after a server restart, when the server has to find the emulators again.
+ *
+ * <p>The agent reports the emulator configs its VM was deployed with. An agent that reports some is held until the
+ * registry holds that many emulators for its VM, so a VM the registry does not know is held and not let through.
+ * This runs for every build the queue tries to start, so it never calls Orka. For a VM the registry does not know
+ * it leaves a request there, which the cloud profile's periodic check answers by looking the emulators up.
  */
 public class EmulatorAgentsFilter implements StartingBuildAgentsFilter {
-    static final String WAIT_REASON = "Waiting for the agent's Android emulators to deploy";
+    static final String WAIT_REASON = "Waiting for the agent's Android emulators to be ready";
 
     private final EmulatorRegistry registry;
 
@@ -33,8 +38,7 @@ public class EmulatorAgentsFilter implements StartingBuildAgentsFilter {
 
         List<SBuildAgent> ready = new ArrayList<SBuildAgent>();
         for (SBuildAgent agent : agents) {
-            String instanceId = agent.getConfigurationParameters().get(CommonConstants.INSTANCE_ID_PARAM_NAME);
-            if (!this.registry.isPending(instanceId)) {
+            if (this.isReady(agent)) {
                 ready.add(agent);
             }
         }
@@ -47,5 +51,23 @@ public class EmulatorAgentsFilter implements StartingBuildAgentsFilter {
             }
         }
         return result;
+    }
+
+    private boolean isReady(SBuildAgent agent) {
+        String instanceId = agent.getConfigurationParameters().get(CommonConstants.INSTANCE_ID_PARAM_NAME);
+        int expected = EmulatorEnvironment.getExpectedCount(agent.getConfigurationParameters());
+        if (expected == 0) {
+            // An agent that reports no configs is still held while its own deploy is known to be running.
+            return !this.registry.isPending(instanceId);
+        }
+        if (this.registry.isReady(instanceId, expected)) {
+            return true;
+        }
+        this.registry.requestRecovery(instanceId,
+                agent.getConfigurationParameters().get(CommonConstants.IMAGE_ID_PARAM_NAME),
+                agent.getConfigurationParameters().get(CommonConstants.PROFILE_ID_PARAM_NAME),
+                EmulatorEnvironment.parseConfigs(
+                        agent.getConfigurationParameters().get(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME)));
+        return false;
     }
 }

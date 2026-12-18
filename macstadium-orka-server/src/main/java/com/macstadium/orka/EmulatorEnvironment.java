@@ -23,8 +23,30 @@ public final class EmulatorEnvironment {
     // Emulator names are kept to the length Orka allows for the VM names they extend.
     public static final int MAX_NAME_LENGTH = 63;
     private static final String NAME_INFIX = "-emu-";
+    public static final String COUNT = PREFIX + "COUNT";
 
     private EmulatorEnvironment() {
+    }
+
+    /**
+     * Splits a comma-separated list of emulator config names. Order is kept, because it decides each emulator's
+     * index, and so are repeats, which ask for two emulators of one config.
+     */
+    public static List<String> parseConfigs(String configs) {
+        List<String> result = new ArrayList<String>();
+        if (configs != null) {
+            for (String config : configs.split(",")) {
+                if (!config.trim().isEmpty()) {
+                    result.add(config.trim());
+                }
+            }
+        }
+        return result;
+    }
+
+    /** How many emulators an agent says its VM was deployed with, from the configs it reports. */
+    public static int getExpectedCount(Map<String, String> agentParameters) {
+        return parseConfigs(agentParameters.get(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME)).size();
     }
 
     public static String getEmulatorName(String vmName, int index) {
@@ -54,7 +76,7 @@ public final class EmulatorEnvironment {
             return env;
         }
 
-        env.put(PREFIX + "COUNT", String.valueOf(emulators.size()));
+        env.put(COUNT, String.valueOf(emulators.size()));
 
         List<String> targets = new ArrayList<String>();
         for (int i = 0; i < emulators.size(); i++) {

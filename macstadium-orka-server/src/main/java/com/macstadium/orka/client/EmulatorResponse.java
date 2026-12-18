@@ -48,6 +48,11 @@ public class EmulatorResponse extends ResponseBase {
         return StringUtil.isNotEmpty(this.relayIP) && this.relayPort > 0;
     }
 
+    // The list keeps an emulator whose process has gone, so its status is what tells a live one from a dead one.
+    public boolean isRunning() {
+        return StringUtil.isEmpty(this.status) || "Running".equalsIgnoreCase(this.status);
+    }
+
     @Override
     public String toString() {
         return "EmulatorResponse [Name=" + name + ", VM=" + vmName + ", Status=" + status + ", RelayIP=" + relayIP

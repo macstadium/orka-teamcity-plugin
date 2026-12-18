@@ -88,6 +88,35 @@ public class OrkaAgentTest {
         verify(this.configuration).addConfigurationParameter(CommonConstants.PROFILE_ID_PARAM_NAME, "profile-a");
     }
 
+    public void when_metadata_file_has_emulator_configs_should_report_them() throws Exception {
+        this.writeMetadataFile(this.tempDir, "vm-1", "image-1", "", "profile-a", "pixel,tablet");
+
+        new OrkaAgent(this.configuration, this.metadataClient, this.tempDir, this.currentDir);
+
+        verify(this.configuration).addConfigurationParameter(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME,
+                "pixel,tablet");
+    }
+
+    public void when_metadata_file_has_no_emulator_configs_should_not_report_any() throws Exception {
+        this.writeMetadataFile(this.tempDir, "vm-1", "image-1", "", "profile-a");
+
+        new OrkaAgent(this.configuration, this.metadataClient, this.tempDir, this.currentDir);
+
+        verify(this.configuration, never()).addConfigurationParameter(
+                eq(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME), anyString());
+    }
+
+    public void when_metadata_service_has_emulator_configs_should_report_them() throws Exception {
+        this.stubMetadataService("vm-1", "image-1", "starting-1");
+        when(this.metadataClient.getValue(eq(CommonConstants.EMULATOR_CONFIGS_METADATA_KEY), anyInt()))
+                .thenReturn("pixel,tablet");
+
+        new OrkaAgent(this.configuration, this.metadataClient, this.tempDir, this.currentDir);
+
+        verify(this.configuration).addConfigurationParameter(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME,
+                "pixel,tablet");
+    }
+
     public void when_metadata_service_has_profile_id_should_configure_it() throws Exception {
         this.stubMetadataService("vm-1", "image-1", "starting-1");
         when(this.metadataClient.getValue(eq(CommonConstants.PROFILE_ID_METADATA_KEY), anyInt()))

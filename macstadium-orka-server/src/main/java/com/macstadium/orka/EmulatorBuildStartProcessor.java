@@ -2,8 +2,10 @@ package com.macstadium.orka;
 
 import com.intellij.openapi.diagnostic.Logger;
 
+import java.util.List;
 import java.util.Map;
 
+import jetbrains.buildServer.BuildProblemData;
 import jetbrains.buildServer.log.Loggers;
 import jetbrains.buildServer.serverSide.BuildStartContext;
 import jetbrains.buildServer.serverSide.BuildStartContextProcessor;
@@ -18,6 +20,7 @@ import org.jetbrains.annotations.NotNull;
 public class EmulatorBuildStartProcessor implements BuildStartContextProcessor {
     private static final Logger LOG = Logger.getInstance(Loggers.CLOUD_CATEGORY_ROOT + OrkaConstants.TYPE);
     private static final String ENV_PREFIX = "env.";
+    static final String PROBLEM_TYPE = "orkaEmulatorsMissing";
 
     private final EmulatorRegistry registry;
 
@@ -34,7 +37,23 @@ public class EmulatorBuildStartProcessor implements BuildStartContextProcessor {
             return;
         }
 
-        Map<String, String> env = EmulatorEnvironment.build(this.registry.getEmulators(instanceId));
+        int expected = EmulatorEnvironment.getExpectedCount(agent.getConfigurationParameters());
+        List<OrkaEmulator> emulators = this.registry.getEmulators(instanceId);
+        if (expected > 0 && !this.registry.isReady(instanceId, expected)) {
+            // The agents filter keeps builds off such an agent, so this is the backstop for a build that got
+            // through anyway. It says what is wrong here, and not a few steps later as a failed adb connect.
+            String description = String.format(
+                    "Orka agent %s was deployed with %d Android emulators, but %d are known to the server. "
+                            + "The ORKA_EMULATOR variables are not set for this build.",
+                    instanceId, expected, emulators.size());
+            LOG.warn(description);
+            context.addSharedParameter(ENV_PREFIX + EmulatorEnvironment.COUNT, "0");
+            context.getBuild().addBuildProblem(
+                    BuildProblemData.createBuildProblem(PROBLEM_TYPE, PROBLEM_TYPE, description));
+            return;
+        }
+
+        Map<String, String> env = EmulatorEnvironment.build(emulators);
         if (env.isEmpty()) {
             return;
         }

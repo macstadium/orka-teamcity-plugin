@@ -47,6 +47,8 @@ import org.jetbrains.annotations.Nullable;
 public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx {
     private static final Logger LOG = Logger.getInstance(Loggers.CLOUD_CATEGORY_ROOT + OrkaConstants.TYPE);
 
+    private static final int EMULATOR_CHECK_SECONDS = 30;
+
     @NotNull
     private final List<OrkaCloudImage> images = new ArrayList<OrkaCloudImage>();
 
@@ -54,6 +56,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     private OrkaClient orkaClient;
     private final ScheduledExecutorService scheduledExecutorService;
     private ScheduledFuture<?> removedFailedInstancesScheduledTask;
+    private ScheduledFuture<?> emulatorCheckScheduledTask;
     private CloudErrorInfo errorInfo;
     private final RemoteAgent remoteAgent;
     private final SSHUtil sshUtil;
@@ -112,18 +115,8 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
         this.nodeMappings = this.getNodeMappings(params.getParameter(OrkaConstants.NODE_MAPPINGS));
     }
 
-    // Entries are comma-separated emulator config names. Order is kept, because it decides each emulator's index,
-    // and so are repeats, which ask for two emulators of one config.
     static List<String> parseEmulatorConfigs(@Nullable String configs) {
-        List<String> result = new ArrayList<String>();
-        if (configs != null) {
-            for (String config : configs.split(",")) {
-                if (!config.trim().isEmpty()) {
-                    result.add(config.trim());
-                }
-            }
-        }
-        return result;
+        return EmulatorEnvironment.parseConfigs(configs);
     }
 
     static int parseEmulatorDeployTimeout(@Nullable String timeout) {
@@ -163,6 +156,10 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
         int delay = 5 * initialDelay;
         this.removedFailedInstancesScheduledTask = this.scheduledExecutorService
                 .scheduleWithFixedDelay(removeFailedInstancesTask, initialDelay, delay, TimeUnit.MILLISECONDS);
+        // Scheduled for every profile, because agents deployed with emulators outlive an edit that removes them
+        // from the profile. With no such agent the check returns without calling Orka.
+        this.emulatorCheckScheduledTask = this.scheduledExecutorService.scheduleWithFixedDelay(
+                this::checkEmulators, EMULATOR_CHECK_SECONDS, EMULATOR_CHECK_SECONDS, TimeUnit.SECONDS);
     }
 
     private OrkaCloudImage createImage(CloudClientParameters params) {
@@ -214,11 +211,20 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             LOG.debug(String.format("findInstanceByAgent existing instance found"));
             return existingInstance;
         }
-        return this.createInstanceFromExistingAgent(image, instanceId);
+        return this.createInstanceFromExistingAgent(image, instanceId, this.findEmulatorConfigs(agentDescription));
+    }
+
+    // What the agent says its VM was deployed with wins over the profile, which may have been edited since. An
+    // agent that reports nothing is one from before agents reported it, so the profile is all there is to go by.
+    private List<String> findEmulatorConfigs(@NotNull final AgentDescription agentDescription) {
+        List<String> reported = EmulatorEnvironment.parseConfigs(
+                agentDescription.getConfigurationParameters().get(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME));
+        return reported.isEmpty() ? this.emulatorConfigs : reported;
     }
 
     @Nullable
-    private OrkaCloudInstance createInstanceFromExistingAgent(OrkaCloudImage image, String instanceId) {
+    private OrkaCloudInstance createInstanceFromExistingAgent(OrkaCloudImage image, String instanceId,
+            List<String> expectedConfigs) {
         try {
             LOG.debug(String.format("createInstanceFromExistingAgent searching for vm: %s.", image.getName()));
 
@@ -231,7 +237,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                 cloudInstance.setStatus(InstanceStatus.RUNNING);
                 cloudInstance.setHost(this.getRealHost(vmResponse.getIP()));
                 cloudInstance.setPort(vmResponse.getSSH());
-                this.recoverEmulators(image, instanceId);
+                this.recoverEmulators(image, instanceId, expectedConfigs);
                 return cloudInstance;
             }
 
@@ -308,11 +314,14 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                 LOG.debug("setUpVM waiting for SSH to be enabled");
                 this.waitForVM(host, sshPort);
                 this.remoteAgent.startAgent(instanceId, image.getId(), image.getProfileId(), host, sshPort,
-                        image.getUser(), image.getPassword(), this.agentDirectory, data);
+                        image.getUser(), image.getPassword(), this.agentDirectory, data,
+                        String.join(",", this.emulatorConfigs));
             }
             instance.setStatus(InstanceStatus.RUNNING);
-        } catch (IOException | InterruptedException e) {
-            LOG.debug("setUpVM error", e);
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            // Runtime exceptions are caught too, because this runs on an executor that drops them, which leaves the
+            // instance waiting to start for ever. A token with a line break in it does that.
+            LOG.warn("setUpVM error", e);
             instance.setStatus(InstanceStatus.ERROR);
             instance.setErrorInfo(new CloudErrorInfo(e.getMessage(), e.toString(), e));
             this.terminateNonInitilizedInstance(instance);
@@ -332,7 +341,8 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             return true;
         } catch (IOException | RuntimeException e) {
             LOG.warn(String.format("Android emulators for VM %s failed to deploy: %s", vmName, e.getMessage()));
-            this.emulatorBackoff.recordFailure(startedAt, e.getMessage());
+            boolean permanent = e instanceof EmulatorDeployException && ((EmulatorDeployException) e).isPermanent();
+            this.emulatorBackoff.recordFailure(startedAt, e.getMessage(), permanent);
             this.emulatorRegistry.remove(vmName);
 
             CloudErrorInfo error = new CloudErrorInfo("Android emulators failed to deploy", e.getMessage());
@@ -364,8 +374,8 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
         // The last name is the longest, so checking it first fails before any emulator is deployed.
         String lastName = EmulatorEnvironment.getEmulatorName(vmName, this.emulatorConfigs.size());
         if (lastName.length() > EmulatorEnvironment.MAX_NAME_LENGTH) {
-            throw new IOException(String.format("Emulator name %s is longer than %d characters", lastName,
-                    EmulatorEnvironment.MAX_NAME_LENGTH));
+            throw new EmulatorDeployException(String.format("Emulator name %s is longer than %d characters",
+                    lastName, EmulatorEnvironment.MAX_NAME_LENGTH), true);
         }
 
         List<OrkaEmulator> deployed = new ArrayList<OrkaEmulator>();
@@ -391,8 +401,8 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             EmulatorResponse response = this.orkaClient.deployEmulator(namespace, vmName, config, name,
                     remainingMinutes);
             if (!response.isSuccessful()) {
-                throw new IOException(String.format("Deploying emulator %s with config %s failed: %s", name, config,
-                        getErrorMessage(response)));
+                throw new EmulatorDeployException(String.format("Deploying emulator %s with config %s failed: %s",
+                        name, config, getErrorMessage(response)), isPermanentFailure(response));
             }
             if (!response.hasRelay()) {
                 throw new IOException(String.format("Emulator %s is running but has no ADB relay address", name));
@@ -402,6 +412,16 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
             deployed.add(new OrkaEmulator(name, config, response.getRelayIP(), response.getRelayPort()));
         }
         return deployed;
+    }
+
+    // A request Orka turned down, such as an unknown config or a cluster without emulators, fails the same way
+    // every time. A timeout, a full node or a server error can pass by itself.
+    private static boolean isPermanentFailure(EmulatorResponse response) {
+        if (response.getHttpResponse() == null) {
+            return false;
+        }
+        int code = response.getHttpResponse().getCode();
+        return code >= 400 && code < 500 && code != 408 && code != 429;
     }
 
     private static String getErrorMessage(EmulatorResponse response) {
@@ -415,12 +435,17 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
 
     // The registry is in memory, so after a server restart an agent that is still connected has emulators the
     // server no longer knows about. They are read back from the cluster and matched to the VM by their names. The
-    // list does not say which config an emulator came from, so that is taken from the profile by index.
-    private void recoverEmulators(OrkaCloudImage image, String vmName) {
-        if (this.emulatorConfigs.isEmpty() || this.emulatorRegistry.isKnown(vmName)) {
+    // list does not say which config an emulator came from, so that is taken by index from the configs the agent
+    // reports. The VM is ready only when every one of them is found. Until then it is recorded as recovering, which
+    // holds builds off its agent, and the periodic check looks again.
+    private void recoverEmulators(OrkaCloudImage image, String vmName, List<String> expectedConfigs) {
+        if (expectedConfigs.isEmpty() || this.emulatorRegistry.isKnown(vmName)) {
             return;
         }
 
+        // A deploy that was running when the server stopped can still finish, but no longer than its timeout.
+        long deadline = this.clock.getAsLong() + TimeUnit.MINUTES.toMillis(this.emulatorDeployTimeout);
+        this.emulatorRegistry.markRecovering(vmName, expectedConfigs, deadline);
         try {
             EmulatorListResponse response = this.orkaClient.getEmulators(image.getNamespace());
             if (!response.isSuccessful()) {
@@ -428,25 +453,133 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                         response.getMessage()));
                 return;
             }
-
-            Map<Integer, OrkaEmulator> byIndex = new TreeMap<Integer, OrkaEmulator>();
-            for (EmulatorResponse emulator : response.getEmulators()) {
-                int index = EmulatorEnvironment.getEmulatorIndex(vmName, emulator.getName());
-                boolean paired = emulator.getVMName() == null || vmName.equals(emulator.getVMName());
-                if (index > 0 && paired && emulator.hasRelay()) {
-                    String config = index <= this.emulatorConfigs.size() ? this.emulatorConfigs.get(index - 1) : "";
-                    byIndex.put(index, new OrkaEmulator(emulator.getName(), config, emulator.getRelayIP(),
-                            emulator.getRelayPort()));
-                }
-            }
-
-            if (!byIndex.isEmpty()) {
-                LOG.info(String.format("Recovered %d emulators for VM %s", byIndex.size(), vmName));
-                this.emulatorRegistry.markReady(vmName, new ArrayList<OrkaEmulator>(byIndex.values()));
-            }
+            this.tryRecover(vmName, expectedConfigs, response.getEmulators());
         } catch (IOException | RuntimeException e) {
             LOG.warn(String.format("Listing emulators to recover those of VM %s failed", vmName), e);
         }
+    }
+
+    // Returns how many of the VM's emulators were found, and marks the VM ready when that is all of them.
+    private int tryRecover(String vmName, List<String> expectedConfigs, List<EmulatorResponse> listed) {
+        Map<Integer, OrkaEmulator> byIndex = new TreeMap<Integer, OrkaEmulator>();
+        for (EmulatorResponse emulator : listed) {
+            int index = EmulatorEnvironment.getEmulatorIndex(vmName, emulator.getName());
+            boolean paired = emulator.getVMName() == null || vmName.equals(emulator.getVMName());
+            if (index > 0 && index <= expectedConfigs.size() && paired && emulator.hasRelay()
+                    && emulator.isRunning()) {
+                byIndex.put(index, new OrkaEmulator(emulator.getName(), expectedConfigs.get(index - 1),
+                        emulator.getRelayIP(), emulator.getRelayPort()));
+            }
+        }
+
+        if (byIndex.size() == expectedConfigs.size()) {
+            LOG.info(String.format("Recovered %d emulators for VM %s", byIndex.size(), vmName));
+            this.emulatorRegistry.markReady(vmName, new ArrayList<OrkaEmulator>(byIndex.values()));
+        }
+        return byIndex.size();
+    }
+
+    /**
+     * Looks at the emulators of every instance that has or should have some. An instance whose emulators were not
+     * all found after a restart is tried again, and given up on once its deploy timeout has passed. An instance
+     * whose emulator has gone, or is no longer running, is terminated, because Orka does not restart an emulator
+     * and every build on that agent would fail. Nothing is concluded from a list that could not be read.
+     */
+    void checkEmulators() {
+        for (OrkaCloudImage image : this.images) {
+            try {
+                this.checkEmulators(image);
+            } catch (IOException | RuntimeException e) {
+                LOG.warn(String.format("Checking the emulators of image %s failed", image.getName()), e);
+            }
+        }
+    }
+
+    // Answers the agents filter's requests about agents of this profile whose emulators nothing is known about.
+    // The instance is rebuilt from the VM as it would be if TeamCity had asked about the agent, which also starts
+    // the recovery of its emulators.
+    private void answerRecoveryRequests(OrkaCloudImage image) {
+        for (EmulatorRegistry.RecoveryRequest request : this.emulatorRegistry.getRecoveryRequests()) {
+            if (!image.getId().equals(request.getImageId()) || !image.matchesAgentProfile(request.getProfileId())) {
+                continue;
+            }
+            this.emulatorRegistry.removeRecoveryRequest(request.getVMName());
+            if (image.findInstanceById(request.getVMName()) == null) {
+                this.createInstanceFromExistingAgent(image, request.getVMName(), request.getConfigs());
+            } else {
+                this.recoverEmulators(image, request.getVMName(), request.getConfigs());
+            }
+        }
+    }
+
+    private void checkEmulators(OrkaCloudImage image) throws IOException {
+        this.answerRecoveryRequests(image);
+
+        List<OrkaCloudInstance> watched = new ArrayList<OrkaCloudInstance>();
+        for (CloudInstance cloudInstance : image.getInstances()) {
+            String vmName = cloudInstance.getInstanceId();
+            boolean hasEmulators = this.emulatorRegistry.getRecovery(vmName) != null
+                    || !this.emulatorRegistry.getEmulators(vmName).isEmpty();
+            if (cloudInstance.getStatus() == InstanceStatus.RUNNING && hasEmulators) {
+                watched.add((OrkaCloudInstance) cloudInstance);
+            }
+        }
+        if (watched.isEmpty()) {
+            return;
+        }
+
+        EmulatorListResponse response = this.orkaClient.getEmulators(image.getNamespace());
+        if (!response.isSuccessful()) {
+            LOG.warn(String.format("Listing emulators to check those of image %s failed: %s", image.getName(),
+                    response.getMessage()));
+            return;
+        }
+
+        for (OrkaCloudInstance instance : watched) {
+            String vmName = instance.getInstanceId();
+            EmulatorRegistry.Recovery recovery = this.emulatorRegistry.getRecovery(vmName);
+            if (recovery != null) {
+                int found = this.tryRecover(vmName, recovery.getConfigs(), response.getEmulators());
+                if (found < recovery.getConfigs().size() && this.clock.getAsLong() >= recovery.getDeadline()) {
+                    this.retireInstance(instance, String.format("Only %d of %d Android emulators were found for "
+                            + "VM %s", found, recovery.getConfigs().size(), vmName));
+                }
+                continue;
+            }
+
+            String lost = findLostEmulator(vmName, this.emulatorRegistry.getEmulators(vmName),
+                    response.getEmulators());
+            if (lost != null) {
+                this.retireInstance(instance, String.format("Android emulator %s is no longer running", lost));
+            }
+        }
+    }
+
+    // Returns the name of the first of the VM's emulators that the cluster no longer reports as running.
+    @Nullable
+    private static String findLostEmulator(String vmName, List<OrkaEmulator> emulators,
+            List<EmulatorResponse> listed) {
+        for (OrkaEmulator emulator : emulators) {
+            boolean running = false;
+            for (EmulatorResponse candidate : listed) {
+                if (emulator.getName().equals(candidate.getName())
+                        && (candidate.getVMName() == null || vmName.equals(candidate.getVMName()))) {
+                    running = candidate.isRunning();
+                }
+            }
+            if (!running) {
+                return emulator.getName();
+            }
+        }
+        return null;
+    }
+
+    // Terminating the instance deletes the VM, and TeamCity starts another when a queued build needs one. A build
+    // running on the agent is cut off, which is accepted because its emulator is already gone.
+    private void retireInstance(OrkaCloudInstance instance, String reason) {
+        LOG.warn(String.format("Terminating instance %s: %s", instance.getInstanceId(), reason));
+        instance.setErrorInfo(new CloudErrorInfo("Android emulators are not available", reason));
+        this.terminateInstance(instance);
     }
 
     private void terminateNonInitilizedInstance(@NotNull final OrkaCloudInstance instance) {
@@ -478,6 +611,11 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                 : data.getCustomAgentConfigurationParameters().get(CommonConstants.STARTING_INSTANCE_ID_CONFIG_PARAM);
         if (StringUtil.isNotEmpty(startingInstanceId)) {
             customMetadata.put(CommonConstants.STARTING_INSTANCE_ID_METADATA_KEY, startingInstanceId);
+        }
+
+        // The agent reports these, which is how the server knows after a restart what the VM should have.
+        if (!this.emulatorConfigs.isEmpty()) {
+            customMetadata.put(CommonConstants.EMULATOR_CONFIGS_METADATA_KEY, String.join(",", this.emulatorConfigs));
         }
 
         return customMetadata;
@@ -552,6 +690,9 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
     public void dispose() {
         if (this.removedFailedInstancesScheduledTask != null) {
             this.removedFailedInstancesScheduledTask.cancel(false);
+        }
+        if (this.emulatorCheckScheduledTask != null) {
+            this.emulatorCheckScheduledTask.cancel(false);
         }
 
         for (final OrkaCloudImage image : this.images) {

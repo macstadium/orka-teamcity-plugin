@@ -169,7 +169,7 @@ public class OrkaCloudClientTest {
         client.startNewInstance(this.getImage(client), null);
 
         verify(remoteAgent).startAgent(any(), eq("imageId"), eq("profile-a"), any(), anyInt(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     public void when_start_new_instance_with_daemon_should_send_profile_id_metadata() throws IOException {
@@ -345,7 +345,8 @@ public class OrkaCloudClientTest {
 
         client.startNewInstance(this.getImage(client), data);
 
-        verify(remoteAgent, never()).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        verify(remoteAgent, never()).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                any());
         ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
         verify(orkaClient).deployVM(any(), any(), metadata.capture());
         assertEquals(imageId, metadata.getValue().get(CommonConstants.IMAGE_ID_METADATA_KEY));
@@ -384,7 +385,7 @@ public class OrkaCloudClientTest {
 
         verify(orkaClient).deployVM(any(), any());
         verify(orkaClient, never()).deployVM(any(), any(), any());
-        verify(remoteAgent).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        verify(remoteAgent).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     public void when_terminate_instance_with_daemon_should_not_stop_agent_over_ssh() throws IOException {

@@ -96,6 +96,12 @@ public class OrkaAgent {
             configuration.addConfigurationParameter(CommonConstants.PROFILE_ID_PARAM_NAME, profileId);
         }
 
+        String emulatorConfigs = this.metadataClient.getValue(CommonConstants.EMULATOR_CONFIGS_METADATA_KEY,
+                METADATA_ATTEMPTS);
+        if (!isEmpty(emulatorConfigs)) {
+            configuration.addConfigurationParameter(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME, emulatorConfigs);
+        }
+
         LOG.info(String.format("OrkaAgent configured from the metadata service with instance id: %s",
                 instanceId));
     }
@@ -131,6 +137,10 @@ public class OrkaAgent {
         }
         if (contents.size() > 3 && !isEmpty(contents.get(3))) {
             configuration.addConfigurationParameter(CommonConstants.PROFILE_ID_PARAM_NAME, contents.get(3));
+        }
+        // The server holds builds off this agent until the VM has one emulator for each config named here.
+        if (contents.size() > 4 && !isEmpty(contents.get(4))) {
+            configuration.addConfigurationParameter(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME, contents.get(4));
         }
 
         LOG.info(String.format("OrkaAgent configured from the local metadata file %s with instance id: %s",

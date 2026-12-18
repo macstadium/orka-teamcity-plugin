@@ -60,7 +60,7 @@ public class OrkaCloudClientEmulatorTest {
         InOrder order = inOrder(orkaClient, remoteAgent);
         order.verify(orkaClient).deployEmulator(NAMESPACE, VM, "pixel", VM + "-emu-1", 10);
         order.verify(orkaClient).deployEmulator(NAMESPACE, VM, "tablet", VM + "-emu-2", 10);
-        order.verify(remoteAgent).startAgent(eq(VM), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        order.verify(remoteAgent).startAgent(eq(VM), any(), any(), any(), anyInt(), any(), any(), any(), any(), any());
 
         List<OrkaEmulator> emulators = registry.getEmulators(VM);
         assertEquals(2, emulators.size());
@@ -118,7 +118,8 @@ public class OrkaCloudClientEmulatorTest {
         start(client);
 
         verify(orkaClient).deleteVM(VM, NAMESPACE);
-        verify(remoteAgent, never()).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        verify(remoteAgent, never()).startAgent(any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                any());
         assertEquals(0, image.getInstances().size());
         assertFalse(registry.isKnown(VM));
         assertNotNull(image.getErrorInfo());
@@ -262,6 +263,236 @@ public class OrkaCloudClientEmulatorTest {
         assertEquals("tablet", emulators.get(1).getConfig());
     }
 
+    public void when_recovery_finds_only_some_emulators_should_hold_the_agent_and_finish_on_a_later_check()
+            throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubRunningVm(orkaClient);
+        when(orkaClient.getEmulators(NAMESPACE))
+                .thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555)))
+                .thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555),
+                        listed(VM + "-emu-2", VM, "192.168.64.1", 5557)));
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel,tablet", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+
+        assertNotNull(client.findInstanceByAgent(getAgent(VM)));
+        assertTrue(registry.isPending(VM));
+        assertFalse(registry.isReady(VM, 2));
+        assertTrue(registry.getEmulators(VM).isEmpty());
+
+        client.checkEmulators();
+
+        assertTrue(registry.isReady(VM, 2));
+        verify(orkaClient, never()).deleteVM(any(), any());
+    }
+
+    public void when_the_filter_asks_about_an_unknown_agent_should_rebuild_the_instance_and_its_emulators()
+            throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubRunningVm(orkaClient);
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555)));
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+        OrkaCloudImage image = client.findImageById(IMAGE);
+        registry.requestRecovery(VM, IMAGE, null, Arrays.asList("pixel"));
+        registry.requestRecovery("vm-other", "another-image", null, Arrays.asList("pixel"));
+
+        client.checkEmulators();
+
+        assertNotNull(image.findInstanceById(VM));
+        assertTrue(registry.isReady(VM, 1));
+        // A request for another profile's image is left for that profile.
+        assertEquals(1, registry.getRecoveryRequests().size());
+        assertNull(image.findInstanceById("vm-other"));
+    }
+
+    public void when_the_filter_asks_about_an_agent_whose_vm_is_gone_should_not_create_an_instance()
+            throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        VMResponse missing = new VMResponse(null, 0, null, "not found");
+        missing.setHttpResponse(new HttpResponse("", 404, false));
+        when(orkaClient.getVM(any(), any())).thenReturn(missing);
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+        registry.requestRecovery(VM, IMAGE, null, Arrays.asList("pixel"));
+
+        client.checkEmulators();
+
+        assertNull(client.findImageById(IMAGE).findInstanceById(VM));
+        assertFalse(registry.isReady(VM, 1));
+        assertEquals(0, registry.getRecoveryRequests().size());
+    }
+
+    public void when_recovery_finds_nothing_should_hold_the_agent() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubRunningVm(orkaClient);
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(list());
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+
+        assertNotNull(client.findInstanceByAgent(getAgent(VM)));
+
+        assertTrue(registry.isPending(VM));
+        assertFalse(registry.isReady(VM, 1));
+    }
+
+    public void when_emulators_are_still_missing_after_the_deploy_timeout_should_terminate_the_instance()
+            throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubRunningVm(orkaClient);
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555)));
+        EmulatorRegistry registry = new EmulatorRegistry();
+        long[] now = { 0 };
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel,tablet", "5", orkaClient,
+                mock(RemoteAgent.class), registry, now);
+        client.findInstanceByAgent(getAgent(VM));
+
+        now[0] = 5 * MINUTE - 1;
+        client.checkEmulators();
+        verify(orkaClient, never()).deleteVM(any(), any());
+
+        now[0] = 5 * MINUTE;
+        client.checkEmulators();
+
+        verify(orkaClient).deleteVM(VM, NAMESPACE);
+        assertFalse(registry.isKnown(VM));
+    }
+
+    public void when_the_agent_reports_its_configs_should_recover_with_those_and_not_the_profile()
+            throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubRunningVm(orkaClient);
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555)));
+        EmulatorRegistry registry = new EmulatorRegistry();
+        // The profile was edited after the VM was deployed, and now lists other configs.
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "tablet,phone", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+        AgentDescription agent = getAgent(VM);
+        agent.getConfigurationParameters().put(CommonConstants.EMULATOR_CONFIGS_PARAM_NAME, "pixel");
+
+        client.findInstanceByAgent(agent);
+
+        assertTrue(registry.isReady(VM, 1));
+        assertEquals("pixel", registry.getEmulators(VM).get(0).getConfig());
+    }
+
+    public void when_an_emulator_is_gone_should_terminate_the_instance() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubEmulator(orkaClient, "pixel", VM + "-emu-1", 5555);
+        stubEmulator(orkaClient, "tablet", VM + "-emu-2", 5557);
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel,tablet", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+        OrkaCloudInstance instance = start(client);
+        when(orkaClient.getEmulators(NAMESPACE))
+                .thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555),
+                        listed(VM + "-emu-2", VM, "192.168.64.1", 5557)))
+                .thenReturn(list(listed(VM + "-emu-1", VM, "192.168.64.1", 5555)));
+
+        client.checkEmulators();
+        verify(orkaClient, never()).deleteVM(any(), any());
+
+        client.checkEmulators();
+
+        verify(orkaClient).deleteVM(VM, NAMESPACE);
+        assertFalse(registry.isKnown(VM));
+        assertTrue(instance.getErrorInfo().getDetailedMessage().contains(VM + "-emu-2"));
+    }
+
+    public void when_an_emulator_is_no_longer_running_should_terminate_the_instance() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubEmulator(orkaClient, "pixel", VM + "-emu-1", 5555);
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), new EmulatorRegistry(), new long[] { 0 });
+        start(client);
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(
+                list(new EmulatorResponse(VM + "-emu-1", VM, "Failed", "192.168.64.1", 5555, null)));
+
+        client.checkEmulators();
+
+        verify(orkaClient).deleteVM(VM, NAMESPACE);
+    }
+
+    public void when_the_emulator_list_cannot_be_read_should_not_terminate_anything() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubEmulator(orkaClient, "pixel", VM + "-emu-1", 5555);
+        EmulatorRegistry registry = new EmulatorRegistry();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), registry, new long[] { 0 });
+        start(client);
+        EmulatorListResponse failed = new EmulatorListResponse(null, "unavailable");
+        failed.setHttpResponse(new HttpResponse("", 503, false));
+        when(orkaClient.getEmulators(NAMESPACE)).thenReturn(failed).thenThrow(new IOException("unreachable"));
+
+        client.checkEmulators();
+        client.checkEmulators();
+
+        verify(orkaClient, never()).deleteVM(any(), any());
+        assertTrue(registry.isReady(VM, 1));
+    }
+
+    public void when_no_instance_has_emulators_should_not_list_them() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, null, null, orkaClient,
+                mock(RemoteAgent.class), new EmulatorRegistry(), new long[] { 0 });
+        start(client);
+
+        client.checkEmulators();
+
+        verify(orkaClient, never()).getEmulators(any());
+    }
+
+    public void when_running_in_daemon_mode_should_send_the_emulator_configs_as_vm_metadata() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubEmulator(orkaClient, "pixel", VM + "-emu-1", 5555);
+        stubEmulator(orkaClient, "tablet", VM + "-emu-2", 5557);
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_DAEMON, "pixel, tablet", null, orkaClient,
+                mock(RemoteAgent.class), new EmulatorRegistry(), new long[] { 0 });
+
+        start(client);
+
+        org.mockito.ArgumentCaptor<Map<String, String>> metadata = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(orkaClient).deployVM(any(), any(), metadata.capture());
+        assertEquals("pixel,tablet", metadata.getValue().get(CommonConstants.EMULATOR_CONFIGS_METADATA_KEY));
+    }
+
+    public void when_starting_the_agent_over_ssh_should_pass_it_the_emulator_configs() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        stubEmulator(orkaClient, "pixel", VM + "-emu-1", 5555);
+        RemoteAgent remoteAgent = mock(RemoteAgent.class);
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_SSH, "pixel", null, orkaClient, remoteAgent,
+                new EmulatorRegistry(), new long[] { 0 });
+
+        start(client);
+
+        verify(remoteAgent).startAgent(eq(VM), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                eq("pixel"));
+    }
+
+    public void when_orka_turns_a_deploy_down_should_back_off_for_longer_than_after_a_timeout() throws IOException {
+        OrkaClient orkaClient = getOrkaClientMock();
+        EmulatorResponse unknown = new EmulatorResponse(null, null, null, null, 0, "config not found");
+        unknown.setHttpResponse(new HttpResponse("", 404, false));
+        when(orkaClient.deployEmulator(any(), any(), any(), any(), any())).thenReturn(unknown);
+        long[] now = { 0 };
+        OrkaCloudClient client = getClient(OrkaConstants.SETUP_MODE_SSH, "pixel", null, orkaClient,
+                mock(RemoteAgent.class), new EmulatorRegistry(), now);
+        OrkaCloudImage image = client.findImageById(IMAGE);
+
+        // Seven failures in a row reach the cap, which is thirty minutes for a failure that cannot fix itself.
+        for (int i = 0; i < 7; i++) {
+            start(client);
+            now[0] += 30 * MINUTE;
+        }
+        start(client);
+        now[0] += 5 * MINUTE;
+
+        assertFalse(client.canStartNewInstance(image));
+    }
+
     public void when_recovery_cannot_list_emulators_should_still_return_the_instance() throws IOException {
         OrkaClient orkaClient = getOrkaClientMock();
         VMResponse vmResponse = new VMResponse(VM, 22, "host", null);
@@ -273,7 +504,8 @@ public class OrkaCloudClientEmulatorTest {
                 mock(RemoteAgent.class), registry, new long[] { 0 });
 
         assertNotNull(client.findInstanceByAgent(getAgent(VM)));
-        assertFalse(registry.isKnown(VM));
+        assertTrue(registry.isPending(VM));
+        assertFalse(registry.isReady(VM, 1));
     }
 
     public void when_parsing_emulator_settings_should_keep_order_and_repeats_and_default_the_timeout() {
@@ -328,6 +560,18 @@ public class OrkaCloudClientEmulatorTest {
         EmulatorResponse response = new EmulatorResponse(name, VM, "Running", "192.168.64.1", port, null);
         response.setHttpResponse(new HttpResponse("", 200, true));
         return response;
+    }
+
+    private static EmulatorListResponse list(EmulatorResponse... emulators) {
+        EmulatorListResponse list = new EmulatorListResponse(Arrays.asList(emulators), null);
+        list.setHttpResponse(new HttpResponse("", 200, true));
+        return list;
+    }
+
+    private static void stubRunningVm(OrkaClient orkaClient) throws IOException {
+        VMResponse vmResponse = new VMResponse(VM, 22, "host", null);
+        vmResponse.setHttpResponse(new HttpResponse("", 200, true));
+        when(orkaClient.getVM(any(), any())).thenReturn(vmResponse);
     }
 
     private static EmulatorResponse listed(String name, String vmName, String relayIp, int relayPort) {
