@@ -71,6 +71,20 @@ public class OrkaCloudImageTest {
         assertEquals(image, instance.getImage());
     }
 
+    public void when_adopting_a_running_instance_with_no_slots_left_should_keep_it_and_start_no_more()
+            throws IOException {
+        int maximumInstances = 1;
+        OrkaCloudImage image = new OrkaCloudImage("imageId", "orka-default", "user", "password", "0", maximumInstances,
+                null);
+        image.startNewInstance("firstInstance");
+
+        OrkaCloudInstance adopted = image.adoptInstance("runningInstance");
+
+        assertEquals(adopted, image.findInstanceById("runningInstance"));
+        assertEquals(2, image.getInstances().size());
+        assertFalse(image.canStartNewInstance());
+    }
+
     @Test(expectedExceptions = QuotaException.class)
     public void when_start_new_instance_with_no_instances_left_should_return_throw() throws IOException {
         int maximumInstances = 1;

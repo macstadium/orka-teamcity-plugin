@@ -233,7 +233,7 @@ public class OrkaCloudClient extends BuildServerAdapter implements CloudClientEx
                 LOG.debug(String.format("createInstanceFromExistingAgent vm found %s.", vmResponse));
 
                 LOG.debug(String.format("createInstanceFromExistingAgent instance found %s.", vmResponse));
-                OrkaCloudInstance cloudInstance = image.startNewInstance(instanceId);
+                OrkaCloudInstance cloudInstance = image.adoptInstance(instanceId);
                 cloudInstance.setStatus(InstanceStatus.RUNNING);
                 cloudInstance.setHost(this.getRealHost(vmResponse.getIP()));
                 cloudInstance.setPort(vmResponse.getSSH());

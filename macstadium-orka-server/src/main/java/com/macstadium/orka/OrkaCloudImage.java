@@ -126,6 +126,17 @@ public class OrkaCloudImage implements CloudImage {
         return instance;
     }
 
+    // An instance for a VM that is already running, found again through its agent. The limit says how many VMs
+    // may be started, and this one exists whether or not it is counted, so it is not turned away. It still takes
+    // a place, so no new instance starts while the image is at or over its limit.
+    @NotNull
+    public synchronized OrkaCloudInstance adoptInstance(@NotNull final String instanceId) {
+        LOG.debug(String.format("Adopting running instance with id: %s", instanceId));
+        final OrkaCloudInstance instance = this.createInstance(instanceId);
+        this.instances.put(instanceId, instance);
+        return instance;
+    }
+
     protected OrkaCloudInstance createInstance(String instanceId) {
         return new OrkaCloudInstance(this, instanceId, this.getNamespace());
     }
